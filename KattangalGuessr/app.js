@@ -113,7 +113,6 @@
     },
     tokenInput: document.getElementById("mapillary-token"),
     zoneSelect: document.getElementById("zone-select"),
-    preferPanoToggle: document.getElementById("prefer-pano-toggle"),
     timerToggle: document.getElementById("timer-toggle"),
     bestScoreBadge: document.getElementById("best-score-badge"),
     bestScoreValue: document.getElementById("best-score-value"),
@@ -691,102 +690,96 @@
    * distinct localities to live nearby Mapillary captures, without repetition.
    * Tops up with spatially spread captures from the pool if fewer localities have nearby imagery.
    */
-  function pickRandomLocalityCandidates(pool, selectedZone, preferPano, maxCount = 12) {
-    const coreShuffled = shuffle(KATTANGAL_LOCATIONS.filter((l) => l.zone === "core"));
-    const greaterShuffled = shuffle(
-      KATTANGAL_LOCATIONS.filter((l) => l.zone === "greater")
-    );
+function pickRandomLocalityCandidates(pool, selectedZone, maxCount = 12) {
+  const coreShuffled = shuffle(KATTANGAL_LOCATIONS.filter((l) => l.zone === "core"));
+  const greaterShuffled = shuffle(
+    KATTANGAL_LOCATIONS.filter((l) => l.zone === "greater")
+  );
 
-    const shuffledLocalities =
-      selectedZone === "core"
-        ? [...coreShuffled, ...greaterShuffled]
-        : shuffle(KATTANGAL_LOCATIONS);
+  const shuffledLocalities =
+    selectedZone === "core"
+      ? [...coreShuffled, ...greaterShuffled]
+      : shuffle(KATTANGAL_LOCATIONS);
 
-    const candidates = [];
-    const usedIds = new Set();
+  const candidates = [];
+  const usedIds = new Set();
 
-    // Pass 1: Match each randomly shuffled locality to a real Mapillary capture nearby
-    for (const locality of shuffledLocalities) {
-      if (candidates.length >= maxCount) break;
+  // Pass 1: Match each randomly shuffled locality to a real Mapillary capture nearby
+  for (const locality of shuffledLocalities) {
+    if (candidates.length >= maxCount) break;
 
-      const nearby = pool.filter((img) => {
-        if (usedIds.has(img.imageId)) return false;
-        const distToLocality = haversineDistanceMetres(
-          locality.lat,
-          locality.lng,
-          img.lat,
-          img.lng
-        );
-        if (distToLocality > CONFIG.LOCALITY_MATCH_RADIUS_M) return false;
-
-        // Ensure chosen rounds are at least 100m apart from each other
-        return !candidates.some(
-          (c) =>
-            haversineDistanceMetres(c.lat, c.lng, img.lat, img.lng) <
-            CONFIG.MIN_ROUND_SEPARATION_M
-        );
-      });
-
-      if (nearby.length === 0) continue;
-
-      // Prefer 360° panos if toggle is checked AND any exist here; otherwise pick any nearby capture
-      const panosHere = preferPano ? nearby.filter((img) => img.isPano) : [];
-      const pickPool = panosHere.length > 0 ? panosHere : nearby;
-      const chosen = pickPool[Math.floor(Math.random() * pickPool.length)];
-      const distM = haversineDistanceMetres(
+    const nearby = pool.filter((img) => {
+      if (usedIds.has(img.imageId)) return false;
+      const distToLocality = haversineDistanceMetres(
         locality.lat,
         locality.lng,
-        chosen.lat,
-        chosen.lng
+        img.lat,
+        img.lng
       );
+      if (distToLocality > CONFIG.LOCALITY_MATCH_RADIUS_M) return false;
 
-      candidates.push({
-        ...chosen,
-        name:
-          distM < 120
-            ? `At ${locality.name}`
-            : `Near ${locality.name} (~${formatDistance(distM)})`,
-      });
-      usedIds.add(chosen.imageId);
-    }
-
-    // Pass 2: Top up with spatially spread captures from the overall pool if needed
-    const remainingPool = preferPano
-      ? [...shuffle(pool.filter((i) => i.isPano)), ...shuffle(pool.filter((i) => !i.isPano))]
-      : shuffle(pool);
-
-    for (const item of remainingPool) {
-      if (candidates.length >= maxCount) break;
-      if (usedIds.has(item.imageId)) continue;
-
-      const tooClose = candidates.some(
+      return !candidates.some(
         (c) =>
-          haversineDistanceMetres(c.lat, c.lng, item.lat, item.lng) <
+          haversineDistanceMetres(c.lat, c.lng, img.lat, img.lng) <
           CONFIG.MIN_ROUND_SEPARATION_M
       );
-      if (tooClose) continue;
+    });
 
-      candidates.push(item);
-      usedIds.add(item.imageId);
-    }
+    if (nearby.length === 0) continue;
 
-    // Pass 3: Final safety top-up
-    for (const item of remainingPool) {
-      if (candidates.length >= CONFIG.TOTAL_ROUNDS) break;
-      if (usedIds.has(item.imageId)) continue;
-      candidates.push(item);
-      usedIds.add(item.imageId);
-    }
+    const chosen = nearby[Math.floor(Math.random() * nearby.length)];
+    const distM = haversineDistanceMetres(
+      locality.lat,
+      locality.lng,
+      chosen.lat,
+      chosen.lng
+    );
 
-    return candidates;
+    candidates.push({
+      ...chosen,
+      name:
+        distM < 120
+          ? `At ${locality.name}`
+          : `Near ${locality.name} (~${formatDistance(distM)})`,
+    });
+    usedIds.add(chosen.imageId);
   }
+
+  // Pass 2: Top up with spatially spread captures from the overall pool if needed
+  const remainingPool = shuffle(pool);
+
+  for (const item of remainingPool) {
+    if (candidates.length >= maxCount) break;
+    if (usedIds.has(item.imageId)) continue;
+
+    const tooClose = candidates.some(
+      (c) =>
+        haversineDistanceMetres(c.lat, c.lng, item.lat, item.lng) <
+        CONFIG.MIN_ROUND_SEPARATION_M
+    );
+    if (tooClose) continue;
+
+    candidates.push(item);
+    usedIds.add(item.imageId);
+  }
+
+  // Pass 3: Final safety top-up
+  for (const item of remainingPool) {
+    if (candidates.length >= CONFIG.TOTAL_ROUNDS) break;
+    if (usedIds.has(item.imageId)) continue;
+    candidates.push(item);
+    usedIds.add(item.imageId);
+  }
+
+  return candidates;
+}
 
   /**
    * Probes Graph API once for high-res Pannellum photos; falls back cleanly to
    * Mapillary photo-only embed mode if Graph API returns HTTP 400/403.
    */
-  async function selectPlayableRounds(pool, selectedZone, preferPano, token) {
-    const shortlist = pickRandomLocalityCandidates(pool, selectedZone, preferPano, 12);
+  async function selectPlayableRounds(pool, selectedZone, token) {
+    const shortlist = pickRandomLocalityCandidates(pool, selectedZone, 12);
     if (shortlist.length < CONFIG.TOTAL_ROUNDS) {
       throw new Error(`Only ${shortlist.length} distinct Kattangal captures found.`);
     }
@@ -862,7 +855,6 @@
     }
 
     const selectedZone = dom.zoneSelect.value;
-    const preferPano = dom.preferPanoToggle.checked;
     const cacheKey = `${selectedZone}:${token.slice(0, 18)}`;
 
     let pool = state.poolCache[cacheKey];
@@ -887,7 +879,7 @@
       state.poolCache[cacheKey] = pool;
     }
 
-    return selectPlayableRounds(pool, selectedZone, preferPano, token);
+    return selectPlayableRounds(pool, selectedZone, token);
   }
 
   // =========================================================
