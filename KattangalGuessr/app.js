@@ -1,20 +1,21 @@
 /**
- * KattangalGuessr — Live Mapillary Edition (Vector Tiles + Graph API + Embed Fallback)
- * ------------------------------------------------------------------------------------
+ * KattangalGuessr — Live Mapillary API Edition (18 Kattangal Localities)
+ * ----------------------------------------------------------------------
  * Pipeline:
- *  1. Reads Mapillary zoom-14 mly1_public vector tiles for Kattangal (756+ captures)
- *     using a zero-dependency pure-JS Mapbox Vector Tile (MVT v2) protobuf decoder.
- *  2. Attempts to fetch direct high-res URLs from Mapillary Graph API v4 for Pannellum.
- *  3. If Graph API returns HTTP 400/403 (e.g. token scope/API error), logs the exact
- *     JSON error response and seamlessly launches the 5 Kattangal rounds in Mapillary's
- *     official photo-only embed viewer (style=photo) using the decoded vector-tile IDs.
+ *  1. Decodes live Mapillary street-level captures around Kattangal from
+ *     zoom-14 mly1_public vector tiles (zero-dependency pure-JS MVT decoder).
+ *  2. Shuffles 18 verified Kattangal/NITC/Chathamangalam coordinates via
+ *     Fisher–Yates shuffle and randomly picks 5 unique localities per game,
+ *     matching each locality to a real nearby Mapillary street capture.
+ *  3. Enriches via Mapillary Graph API v4 for Pannellum 2.5.7 when available,
+ *     or falls back seamlessly to Mapillary's official photo-only embed viewer.
  */
 
 (() => {
   "use strict";
 
   // =========================================================
-  // 1. CONFIGURATION & VERIFIED KATTANGAL COORDINATES
+  // 1. CONFIGURATION & VERIFIED KATTANGAL LOCALITY COORDINATES
   // =========================================================
   const CONFIG = {
     TOTAL_ROUNDS: 5,
@@ -23,17 +24,19 @@
     SCORE_DECAY_SCALE_M: 450,
     ZERO_SCORE_CUTOFF_M: 3500,
     ROUND_TIME_SECONDS: 60,
-    MIN_ROUND_SEPARATION_M: 100,
+    MIN_ROUND_SEPARATION_M: 100, // Minimum metres between any 2 rounds
+    LOCALITY_MATCH_RADIUS_M: 450, // Max distance to snap a Mapillary photo to a locality
     DEFAULT_CENTER: [11.3202, 75.9362],
     DEFAULT_ZOOM: 15,
     TILE_ZOOM: 14,
     BBOXES: {
       core: {
         label: "Core Kattangal & NITC",
+        // [minLon, minLat, maxLon, maxLat]
         coords: [75.915, 11.302, 75.958, 11.338],
       },
       greater: {
-        label: "Greater Kattangal (Chathamangalam & Poolacode)",
+        label: "Greater Kattangal (Chathamangalam, Malayamma & Poolacode)",
         coords: [75.895, 11.285, 75.975, 11.355],
       },
     },
@@ -43,14 +46,34 @@
     },
   };
 
-  const KATTANGAL_LANDMARKS = [
-    { name: "Kattangal Junction", lat: 11.3182165, lng: 75.9376146 },
-    { name: "Kattangal Center", lat: 11.3208991, lng: 75.9340762 },
-    { name: "NIT Calicut Campus", lat: 11.3228, lng: 75.9387 },
-    { name: "Chathamangalam Village", lat: 11.3244641, lng: 75.9319188 },
-    { name: "Chathamangalam West", lat: 11.308291, lng: 75.910555 },
-    { name: "Chathamangalam Panchayath", lat: 11.3108949, lng: 75.9579358 },
-    { name: "Poolacode", lat: 11.2934562, lng: 75.9390093 },
+  /**
+   * 18 verified Kattangal, NIT Calicut & Chathamangalam area coordinates.
+   * Each game shuffles this pool (Fisher–Yates) and picks 5 unique locations
+   * matched to real live Mapillary street captures.
+   */
+  const KATTANGAL_LOCATIONS = [
+    // --- Core Kattangal & NIT Calicut ---
+    { name: "NIT Calicut Main Campus", lat: 11.32158, lng: 75.93421, zone: "core" },
+    { name: "NIT Calicut Bus Stop (Main Gate)", lat: 11.31963, lng: 75.93119, zone: "core" },
+    { name: "NITC Hostel Zone (East Campus)", lat: 11.3228, lng: 75.9387, zone: "core" },
+    { name: "Kattangal Center", lat: 11.3209, lng: 75.93408, zone: "core" },
+    { name: "Kattangal Junction", lat: 11.31822, lng: 75.93761, zone: "core" },
+    { name: "Kattangal Town", lat: 11.31866, lng: 75.93951, zone: "core" },
+    { name: "Panchayath Office, Chathamangalam", lat: 11.31922, lng: 75.93973, zone: "core" },
+    { name: "Kattangal–Mukkam Highway (East)", lat: 11.31893, lng: 75.94089, zone: "core" },
+    { name: "GVHSS Chathamangalam & NITC Post Office", lat: 11.3189, lng: 75.9297, zone: "core" },
+    { name: "Chathamangalam Village / Dayapuram Road", lat: 11.32446, lng: 75.93192, zone: "core" },
+    { name: "12th Mile (NIELIT Calicut Road)", lat: 11.31444, lng: 75.925, zone: "core" },
+    { name: "Malayamma", lat: 11.33426, lng: 75.94678, zone: "core" },
+    { name: "Poolacode (Pūlakkōd)", lat: 11.30975, lng: 75.94995, zone: "core" },
+
+    // --- Greater Kattangal & Surrounding Localities ---
+    { name: "Chuloor (Chūlūr)", lat: 11.30097, lng: 75.9423, zone: "greater" },
+    { name: "Vennakkod", lat: 11.34313, lng: 75.95009, zone: "greater" },
+    { name: "Erimala", lat: 11.30026, lng: 75.9614, zone: "greater" },
+    { name: "Vellanoor", lat: 11.29664, lng: 75.9186, zone: "greater" },
+    { name: "Poolacode South", lat: 11.29346, lng: 75.93901, zone: "greater" },
+    { name: "Chathamangalam West", lat: 11.30829, lng: 75.91056, zone: "greater" },
   ];
 
   // =========================================================
@@ -360,7 +383,6 @@
           sequence: props.sequence_id ? String(props.sequence_id) : null,
           name: describeNearestLandmark(lat, lng),
           imageUrl: null,
-          rawProps: props,
         });
       }
     }
@@ -395,8 +417,12 @@
   }
 
   // =========================================================
-  // 5. MATH, HAVERSINE & SCORING UTILITIES
+  // 5. MATH, HAVERSINE, FISHER–YATES SHUFFLE & SCORING
   // =========================================================
+
+  /**
+   * Unbiased Fisher–Yates shuffle returning a new array (never mutates input).
+   */
   function shuffle(list) {
     const copy = [...list];
     for (let i = copy.length - 1; i > 0; i -= 1) {
@@ -450,10 +476,10 @@
   }
 
   function describeNearestLandmark(lat, lng) {
-    let closest = KATTANGAL_LANDMARKS[0];
+    let closest = KATTANGAL_LOCATIONS[0];
     let minDist = Infinity;
 
-    for (const lm of KATTANGAL_LANDMARKS) {
+    for (const lm of KATTANGAL_LOCATIONS) {
       const d = haversineDistanceMetres(lat, lng, lm.lat, lm.lng);
       if (d < minDist) {
         minDist = d;
@@ -561,7 +587,7 @@
   }
 
   // =========================================================
-  // 7. MAPILLARY VECTOR TILES + GRAPH ENRICHMENT + EMBED FALLBACK
+  // 7. MAPILLARY FETCHING & RANDOM 5-LOCALITY SELECTION
   // =========================================================
   async function queryMapillaryVectorTiles(bboxCoords, token) {
     const [minLon, minLat, maxLon, maxLat] = bboxCoords;
@@ -611,22 +637,15 @@
     }
 
     console.info(
-      `[KattangalGuessr] Vector tiles decoded: ${allTilePoints.length} total captures (${insideBbox.length} strictly inside bbox).`
+      `[KattangalGuessr] Decoded ${allTilePoints.length} captures (${insideBbox.length} strictly inside bbox).`
     );
-    if (insideBbox.length > 0) {
-      console.info("[KattangalGuessr] Sample decoded tile feature:", insideBbox[0]);
-    }
 
     return insideBbox.length >= CONFIG.TOTAL_ROUNDS ? insideBbox : allTilePoints;
   }
 
-  /**
-   * Probes Mapillary Graph API v4 for direct high-res CDN URLs.
-   * Logs the exact JSON error body on failure so 400s are immediately diagnosable.
-   */
   async function tryEnrichImageViaGraph(candidate, token) {
     if (state.imageMetaCache[candidate.imageId]) {
-      return state.imageMetaCache[candidate.imageId];
+      return { ok: true, item: state.imageMetaCache[candidate.imageId] };
     }
 
     const url =
@@ -667,72 +686,128 @@
     }
   }
 
-  function buildSpreadShortlist(pool, preferPano, maxCount = 15) {
-    const ordered = preferPano
+  /**
+   * Shuffles the 18 Kattangal localities (Fisher–Yates) and matches up to `maxCount`
+   * distinct localities to live nearby Mapillary captures, without repetition.
+   * Tops up with spatially spread captures from the pool if fewer localities have nearby imagery.
+   */
+  function pickRandomLocalityCandidates(pool, selectedZone, preferPano, maxCount = 12) {
+    const coreShuffled = shuffle(KATTANGAL_LOCATIONS.filter((l) => l.zone === "core"));
+    const greaterShuffled = shuffle(
+      KATTANGAL_LOCATIONS.filter((l) => l.zone === "greater")
+    );
+
+    const shuffledLocalities =
+      selectedZone === "core"
+        ? [...coreShuffled, ...greaterShuffled]
+        : shuffle(KATTANGAL_LOCATIONS);
+
+    const candidates = [];
+    const usedIds = new Set();
+
+    // Pass 1: Match each randomly shuffled locality to a real Mapillary capture nearby
+    for (const locality of shuffledLocalities) {
+      if (candidates.length >= maxCount) break;
+
+      const nearby = pool.filter((img) => {
+        if (usedIds.has(img.imageId)) return false;
+        const distToLocality = haversineDistanceMetres(
+          locality.lat,
+          locality.lng,
+          img.lat,
+          img.lng
+        );
+        if (distToLocality > CONFIG.LOCALITY_MATCH_RADIUS_M) return false;
+
+        // Ensure chosen rounds are at least 100m apart from each other
+        return !candidates.some(
+          (c) =>
+            haversineDistanceMetres(c.lat, c.lng, img.lat, img.lng) <
+            CONFIG.MIN_ROUND_SEPARATION_M
+        );
+      });
+
+      if (nearby.length === 0) continue;
+
+      // Prefer 360° panos if toggle is checked AND any exist here; otherwise pick any nearby capture
+      const panosHere = preferPano ? nearby.filter((img) => img.isPano) : [];
+      const pickPool = panosHere.length > 0 ? panosHere : nearby;
+      const chosen = pickPool[Math.floor(Math.random() * pickPool.length)];
+      const distM = haversineDistanceMetres(
+        locality.lat,
+        locality.lng,
+        chosen.lat,
+        chosen.lng
+      );
+
+      candidates.push({
+        ...chosen,
+        name:
+          distM < 120
+            ? `At ${locality.name}`
+            : `Near ${locality.name} (~${formatDistance(distM)})`,
+      });
+      usedIds.add(chosen.imageId);
+    }
+
+    // Pass 2: Top up with spatially spread captures from the overall pool if needed
+    const remainingPool = preferPano
       ? [...shuffle(pool.filter((i) => i.isPano)), ...shuffle(pool.filter((i) => !i.isPano))]
       : shuffle(pool);
 
-    const shortlist = [];
-    const usedIds = new Set();
-    const usedSequences = new Set();
+    for (const item of remainingPool) {
+      if (candidates.length >= maxCount) break;
+      if (usedIds.has(item.imageId)) continue;
 
-    const addPass = (enforceSequence, enforceSpacing) => {
-      for (const item of ordered) {
-        if (shortlist.length >= maxCount) break;
-        if (usedIds.has(item.imageId)) continue;
-        if (enforceSequence && item.sequence && usedSequences.has(item.sequence)) continue;
+      const tooClose = candidates.some(
+        (c) =>
+          haversineDistanceMetres(c.lat, c.lng, item.lat, item.lng) <
+          CONFIG.MIN_ROUND_SEPARATION_M
+      );
+      if (tooClose) continue;
 
-        if (enforceSpacing) {
-          const tooClose = shortlist.some(
-            (c) =>
-              haversineDistanceMetres(c.lat, c.lng, item.lat, item.lng) <
-              CONFIG.MIN_ROUND_SEPARATION_M
-          );
-          if (tooClose) continue;
-        }
+      candidates.push(item);
+      usedIds.add(item.imageId);
+    }
 
-        shortlist.push(item);
-        usedIds.add(item.imageId);
-        if (item.sequence) usedSequences.add(item.sequence);
-      }
-    };
+    // Pass 3: Final safety top-up
+    for (const item of remainingPool) {
+      if (candidates.length >= CONFIG.TOTAL_ROUNDS) break;
+      if (usedIds.has(item.imageId)) continue;
+      candidates.push(item);
+      usedIds.add(item.imageId);
+    }
 
-    addPass(true, true);
-    addPass(false, true);
-    addPass(false, false);
-    return shortlist;
+    return candidates;
   }
 
   /**
-   * Probes Graph API once first:
-   * - If Graph API succeeds, enriches 5 rounds for Pannellum 2.5.7.
-   * - If Graph API returns HTTP 400/403 (e.g. token missing Read scope), logs the exact
-   *   JSON error and immediately falls back to Mapillary Embed Mode for all 5 rounds.
+   * Probes Graph API once for high-res Pannellum photos; falls back cleanly to
+   * Mapillary photo-only embed mode if Graph API returns HTTP 400/403.
    */
-  async function selectPlayableRounds(pool, preferPano, token) {
-    const shortlist = buildSpreadShortlist(pool, preferPano, 15);
+  async function selectPlayableRounds(pool, selectedZone, preferPano, token) {
+    const shortlist = pickRandomLocalityCandidates(pool, selectedZone, preferPano, 12);
     if (shortlist.length < CONFIG.TOTAL_ROUNDS) {
       throw new Error(`Only ${shortlist.length} distinct Kattangal captures found.`);
     }
 
-    setStartLoading(true, "Checking Mapillary Graph API for high-res photos…");
+    setStartLoading(true, "Preparing 5 random Kattangal locations…");
     const probe = await tryEnrichImageViaGraph(shortlist[0], token);
 
-    // If Graph API fails right away (400/401/403), log the exact JSON reason and
-    // launch directly in Mapillary's official photo-only embed viewer!
     if (!probe.ok) {
       console.warn(
-        `[KattangalGuessr] Graph API returned HTTP ${probe.errorStatus}:`,
-        probe.errorBody
+        `[KattangalGuessr] Graph API returned HTTP ${probe.errorStatus}; using Mapillary Photo Embed for all 5 rounds.`
       );
-      console.info(
-        "[KattangalGuessr] Switching automatically to Mapillary Photo Embed Mode using decoded Kattangal vector-tile captures."
-      );
-      return shortlist.slice(0, CONFIG.TOTAL_ROUNDS).map((item) => ({
+      const chosen5 = shortlist.slice(0, CONFIG.TOTAL_ROUNDS).map((item) => ({
         ...item,
         imageUrl: null,
         forceEmbed: true,
       }));
+      console.info(
+        "[KattangalGuessr] 5 random Kattangal rounds selected:",
+        chosen5.map((r) => `${r.name} (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)})`)
+      );
+      return chosen5;
     }
 
     const verified = [probe.item];
@@ -754,7 +829,6 @@
       }
     }
 
-    // Top up with embed-backed captures if fewer than 5 had direct thumbnails
     for (const cand of shortlist) {
       if (verified.length >= CONFIG.TOTAL_ROUNDS) break;
       if (!verified.some((v) => v.imageId === cand.imageId)) {
@@ -762,7 +836,10 @@
       }
     }
 
-    console.info("[KattangalGuessr] Graph API verified 5 rounds:", verified);
+    console.info(
+      "[KattangalGuessr] 5 random Kattangal rounds verified:",
+      verified.map((r) => `${r.name} (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)})`)
+    );
     return verified;
   }
 
@@ -810,7 +887,7 @@
       state.poolCache[cacheKey] = pool;
     }
 
-    return selectPlayableRounds(pool, preferPano, token);
+    return selectPlayableRounds(pool, selectedZone, preferPano, token);
   }
 
   // =========================================================
