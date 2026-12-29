@@ -1,11 +1,13 @@
 /**
- * KattangalGuessr — Live Mapillary Edition
- * ---------------------------------------------------------
+ * KattangalGuessr — Live Mapillary Edition (Vector Tile + Graph API Hybrid)
+ * -------------------------------------------------------------------------
  * Stack:
- *  - Mapillary Graph API v4 (live bounding-box image discovery around Kattangal)
+ *  - Mapillary Coverage Vector Tiles (tiles.mapillary.com/maps/vtp/mly1_public/2/14/x/y)
+ *    with a zero-dependency pure-JS Mapbox Vector Tile (MVT v2) protobuf decoder
+ *    — reads the exact same imagery layer shown on mapillary.com/app
+ *  - Mapillary Graph API v4 fallback (unencoded bbox + OAuth header)
  *  - MapillaryJS 4.1.2 (WebGL interactive 360° & street-level viewer)
  *  - Leaflet 1.9.4 + OpenStreetMap tiles (guess, result, and summary maps)
- *  - Vanilla ES6 JS (Haversine distance, metre-calibrated scoring, Fisher–Yates shuffle)
  */
 
 (() => {
@@ -17,22 +19,18 @@
   const CONFIG = {
     TOTAL_ROUNDS: 5,
     MAX_SCORE_PER_ROUND: 5000,
-    PERFECT_RADIUS_M: 15, // GPS accuracy tolerance
-    SCORE_DECAY_SCALE_M: 450, // Calibrated for locality-scale distances (metres)
+    PERFECT_RADIUS_M: 15,
+    SCORE_DECAY_SCALE_M: 450,
     ZERO_SCORE_CUTOFF_M: 3500,
     ROUND_TIME_SECONDS: 60,
-    MIN_ROUND_SEPARATION_M: 100, // Keeps all 5 rounds spatially distinct
+    MIN_ROUND_SEPARATION_M: 100,
     DEFAULT_CENTER: [11.3202, 75.9362], // Kattangal / NIT Calicut
     DEFAULT_ZOOM: 15,
-    /**
-     * Mapillary API v4 bounding boxes: [minLon, minLat, maxLon, maxLat]
-     * Note: Mapillary requires bbox area < 0.01 square degrees.
-     *  - core:    0.043° × 0.036° = 0.00155 sq deg (Kattangal & NITC)
-     *  - greater: 0.080° × 0.070° = 0.00560 sq deg (Kattangal, Chathamangalam, Poolacode)
-     */
+    TILE_ZOOM: 14, // Mapillary mly1_public image points live at zoom 14
     BBOXES: {
       core: {
         label: "Core Kattangal & NITC",
+        // [minLon, minLat, maxLon, maxLat]
         coords: [75.915, 11.302, 75.958, 11.338],
       },
       greater: {
@@ -46,11 +44,6 @@
     },
   };
 
-  /**
-   * Verified Kattangal & surrounding locality reference coordinates.
-   * Used via Haversine distance to give each live Mapillary capture
-   * a human-readable locality label on the Result and Summary screens.
-   */
   const KATTANGAL_LANDMARKS = [
     { name: "Kattangal Junction", lat: 11.3182165, lng: 75.9376146 },
     { name: "Kattangal Center", lat: 11.3208991, lng: 75.9340762 },
@@ -75,13 +68,11 @@
     secondsRemaining: CONFIG.ROUND_TIME_SECONDS,
     timerId: null,
     isMapExpanded: false,
-    // Viewer & Map instances
     mapillaryViewer: null,
     guessMap: null,
     guessMarker: null,
     resultMap: null,
     summaryMap: null,
-    // Cache fetched Mapillary pools by zone so "Play Again" is instant
     poolCache: {},
   };
 
@@ -95,7 +86,6 @@
       result: document.getElementById("result-screen"),
       summary: document.getElementById("summary-screen"),
     },
-    // Start screen
     tokenInput: document.getElementById("mapillary-token"),
     zoneSelect: document.getElementById("zone-select"),
     preferPanoToggle: document.getElementById("prefer-pano-toggle"),
@@ -105,7 +95,6 @@
     startError: document.getElementById("start-error"),
     startStatus: document.getElementById("start-status"),
     startGameBtn: document.getElementById("start-game-btn"),
-    // Game screen
     mapillaryContainer: document.getElementById("mapillary-viewer"),
     viewerLoading: document.getElementById("viewer-loading"),
     viewerLoadingText: document.getElementById("viewer-loading-text"),
@@ -124,7 +113,6 @@
     confirmGuessBtn: document.getElementById("confirm-guess-btn"),
     mobileMapToggleBtn: document.getElementById("mobile-map-toggle-btn"),
     mobilePinIndicator: document.getElementById("mobile-pin-indicator"),
-    // Result screen
     resultRoundLabel: document.getElementById("result-round-label"),
     resultLocationName: document.getElementById("result-location-name"),
     resultLocationMeta: document.getElementById("result-location-meta"),
@@ -133,7 +121,6 @@
     resultScoreBar: document.getElementById("result-score-bar"),
     resultFeedback: document.getElementById("result-feedback"),
     nextRoundBtn: document.getElementById("next-round-btn"),
-    // Summary screen
     summaryTotalScore: document.getElementById("summary-total-score"),
     summaryRankBadge: document.getElementById("summary-rank-badge"),
     summaryAvgDistance: document.getElementById("summary-avg-distance"),
@@ -144,7 +131,266 @@
   };
 
   // =========================================================
-  // 4. MATH, HAVERSINE & SCORING UTILITIES
+  // 4. PURE-JS MAPBOX VECTOR TILE (MVT v2) PROTOBUF DECODER
+  // =========================================================
+  const textDecoder = new TextDecoder("utf-8");
+
+  class PbfReader {
+    constructor(bytes, view, start = 0, end = bytes.length) {
+      this.bytes = bytes;
+      this.view = view;
+      this.pos = start;
+      this.end = end;
+    }
+
+    readVarintBigInt() {
+      let result = 0n;
+      let shift = 0n;
+      while (this.pos < this.end) {
+        const b = this.bytes[this.pos++];
+        result |= BigInt(b & 0x7f) << shift;
+        if ((b & 0x80) === 0) return result;
+        shift += 7n;
+      }
+      return result;
+    }
+
+    readVarint() {
+      return Number(this.readVarintBigInt());
+    }
+
+    readString() {
+      const len = this.readVarint();
+      const slice = this.bytes.subarray(this.pos, this.pos + len);
+      this.pos += len;
+      return textDecoder.decode(slice);
+    }
+
+    readSubReader() {
+      const len = this.readVarint();
+      const start = this.pos;
+      const end = Math.min(this.end, start + len);
+      this.pos = end;
+      return new PbfReader(this.bytes, this.view, start, end);
+    }
+
+    readFloat32() {
+      const val = this.view.getFloat32(this.pos, true);
+      this.pos += 4;
+      return val;
+    }
+
+    readFloat64() {
+      const val = this.view.getFloat64(this.pos, true);
+      this.pos += 8;
+      return val;
+    }
+
+    skipField(wireType) {
+      if (wireType === 0) {
+        this.readVarintBigInt();
+      } else if (wireType === 1) {
+        this.pos += 8;
+      } else if (wireType === 2) {
+        const len = this.readVarint();
+        this.pos += len;
+      } else if (wireType === 5) {
+        this.pos += 4;
+      } else {
+        this.pos = this.end;
+      }
+    }
+  }
+
+  function decodeMvtValue(reader) {
+    let val = null;
+    while (reader.pos < reader.end) {
+      const tag = reader.readVarint();
+      const field = tag >>> 3;
+      const wire = tag & 7;
+
+      if (field === 1 && wire === 2) {
+        val = reader.readString();
+      } else if (field === 2 && wire === 5) {
+        val = reader.readFloat32();
+      } else if (field === 3 && wire === 1) {
+        val = reader.readFloat64();
+      } else if (field === 4 && wire === 0) {
+        let n = reader.readVarintBigInt();
+        if (n >= 1n << 63n) n -= 1n << 64n;
+        val =
+          n > BigInt(Number.MAX_SAFE_INTEGER) || n < BigInt(Number.MIN_SAFE_INTEGER)
+            ? n.toString()
+            : Number(n);
+      } else if (field === 5 && wire === 0) {
+        const n = reader.readVarintBigInt();
+        val = n > BigInt(Number.MAX_SAFE_INTEGER) ? n.toString() : Number(n);
+      } else if (field === 6 && wire === 0) {
+        const raw = reader.readVarintBigInt();
+        const n = (raw >> 1n) ^ -(raw & 1n);
+        val =
+          n > BigInt(Number.MAX_SAFE_INTEGER) || n < BigInt(Number.MIN_SAFE_INTEGER)
+            ? n.toString()
+            : Number(n);
+      } else if (field === 7 && wire === 0) {
+        val = reader.readVarintBigInt() !== 0n;
+      } else {
+        reader.skipField(wire);
+      }
+    }
+    return val;
+  }
+
+  function decodeMvtFeature(reader) {
+    let id = null;
+    let type = 0;
+    const tags = [];
+    const geometry = [];
+
+    while (reader.pos < reader.end) {
+      const tag = reader.readVarint();
+      const field = tag >>> 3;
+      const wire = tag & 7;
+
+      if (field === 1 && wire === 0) {
+        id = reader.readVarintBigInt().toString();
+      } else if (field === 2 && wire === 2) {
+        const sub = reader.readSubReader();
+        while (sub.pos < sub.end) tags.push(sub.readVarint());
+      } else if (field === 3 && wire === 0) {
+        type = reader.readVarint();
+      } else if (field === 4 && wire === 2) {
+        const sub = reader.readSubReader();
+        while (sub.pos < sub.end) geometry.push(sub.readVarint());
+      } else {
+        reader.skipField(wire);
+      }
+    }
+
+    return { id, type, tags, geometry };
+  }
+
+  function tilePixelToLatLng(px, py, extent, tileX, tileY, z) {
+    const n = 2 ** z;
+    const lng = ((tileX + px / extent) / n) * 360 - 180;
+    const mercN = Math.PI - (2 * Math.PI * (tileY + py / extent)) / n;
+    const lat = (180 / Math.PI) * Math.atan(Math.sinh(mercN));
+    return { lat, lng };
+  }
+
+  /**
+   * Decodes the "image" point layer from a Mapillary mly1_public vector tile.
+   */
+  function decodeMapillaryImageTile(arrayBuffer, tileX, tileY, z) {
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.length === 0) return [];
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const root = new PbfReader(bytes, view, 0, bytes.length);
+    const images = [];
+
+    while (root.pos < root.end) {
+      const tag = root.readVarint();
+      const field = tag >>> 3;
+      const wire = tag & 7;
+
+      if (field !== 3 || wire !== 2) {
+        root.skipField(wire);
+        continue;
+      }
+
+      const layerReader = root.readSubReader();
+      let layerName = "";
+      let extent = 4096;
+      const keys = [];
+      const values = [];
+      const rawFeatures = [];
+
+      while (layerReader.pos < layerReader.end) {
+        const lTag = layerReader.readVarint();
+        const lField = lTag >>> 3;
+        const lWire = lTag & 7;
+
+        if (lField === 1 && lWire === 2) {
+          layerName = layerReader.readString();
+        } else if (lField === 2 && lWire === 2) {
+          rawFeatures.push(decodeMvtFeature(layerReader.readSubReader()));
+        } else if (lField === 3 && lWire === 2) {
+          keys.push(layerReader.readString());
+        } else if (lField === 4 && lWire === 2) {
+          values.push(decodeMvtValue(layerReader.readSubReader()));
+        } else if (lField === 5 && lWire === 0) {
+          extent = layerReader.readVarint();
+        } else {
+          layerReader.skipField(lWire);
+        }
+      }
+
+      if (layerName !== "image") continue;
+
+      for (const feat of rawFeatures) {
+        // MVT Point geometry (type === 1), MoveTo command (id === 1)
+        if (feat.type !== 1 || feat.geometry.length < 3) continue;
+        const cmd = feat.geometry[0];
+        if ((cmd & 0x7) !== 1) continue;
+
+        const dx = (feat.geometry[1] >>> 1) ^ -(feat.geometry[1] & 1);
+        const dy = (feat.geometry[2] >>> 1) ^ -(feat.geometry[2] & 1);
+        const { lat, lng } = tilePixelToLatLng(dx, dy, extent, tileX, tileY, z);
+
+        const props = {};
+        for (let i = 0; i + 1 < feat.tags.length; i += 2) {
+          const k = keys[feat.tags[i]];
+          const v = values[feat.tags[i + 1]];
+          if (k !== undefined) props[k] = v;
+        }
+
+        const imageId = String(props.id ?? feat.id ?? "");
+        if (!imageId) continue;
+
+        images.push({
+          imageId,
+          lat,
+          lng,
+          isPano: Boolean(props.is_pano),
+          compassAngle: props.compass_angle ?? props.cas ?? null,
+          capturedAt: props.captured_at ?? null,
+          sequence: props.sequence_id ? String(props.sequence_id) : null,
+          name: describeNearestLandmark(lat, lng),
+        });
+      }
+    }
+
+    return images;
+  }
+
+  function lonToTileX(lon, z) {
+    return Math.floor(((lon + 180) / 360) * 2 ** z);
+  }
+
+  function latToTileY(lat, z) {
+    const rad = (lat * Math.PI) / 180;
+    return Math.floor(
+      ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * 2 ** z
+    );
+  }
+
+  function getTilesForBbox([minLon, minLat, maxLon, maxLat], z) {
+    const minX = lonToTileX(minLon, z);
+    const maxX = lonToTileX(maxLon, z);
+    const minY = latToTileY(maxLat, z); // North = smaller tileY
+    const maxY = latToTileY(minLat, z); // South = larger tileY
+    const tiles = [];
+
+    for (let x = minX; x <= maxX; x += 1) {
+      for (let y = minY; y <= maxY; y += 1) {
+        tiles.push({ x, y, z });
+      }
+    }
+    return tiles;
+  }
+
+  // =========================================================
+  // 5. MATH, HAVERSINE & SCORING UTILITIES
   // =========================================================
   function shuffle(list) {
     const copy = [...list];
@@ -155,9 +401,6 @@
     return copy;
   }
 
-  /**
-   * Computes great-circle distance in metres using the Haversine formula.
-   */
   function haversineDistanceMetres(lat1, lng1, lat2, lng2) {
     const EARTH_RADIUS_M = 6371000;
     const toRad = (deg) => (deg * Math.PI) / 180;
@@ -169,9 +412,6 @@
     return EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
-  /**
-   * Locality-calibrated exponential scoring (metres, not kilometres).
-   */
   function calculateScore(distanceMetres) {
     if (distanceMetres === null || Number.isNaN(distanceMetres)) return 0;
     if (distanceMetres <= CONFIG.PERFECT_RADIUS_M) return CONFIG.MAX_SCORE_PER_ROUND;
@@ -199,7 +439,7 @@
 
   function formatCaptureDate(timestamp) {
     if (!timestamp) return "Date unknown";
-    const date = new Date(timestamp);
+    const date = new Date(Number(timestamp));
     if (Number.isNaN(date.getTime())) return "Date unknown";
     return date.toLocaleDateString("en-IN", { year: "numeric", month: "short" });
   }
@@ -216,10 +456,9 @@
       }
     }
 
-    if (minDist < 120) {
-      return `At ${closest.name}`;
-    }
-    return `Near ${closest.name} (~${formatDistance(minDist)})`;
+    return minDist < 120
+      ? `At ${closest.name}`
+      : `Near ${closest.name} (~${formatDistance(minDist)})`;
   }
 
   function getRoundFeedback(distanceMetres, score) {
@@ -258,7 +497,7 @@
   }
 
   // =========================================================
-  // 5. STORAGE & UI HELPERS
+  // 6. STORAGE & UI HELPERS
   // =========================================================
   function showScreen(targetKey) {
     Object.entries(dom.screens).forEach(([key, el]) => {
@@ -317,55 +556,123 @@
   }
 
   // =========================================================
-  // 6. MAPILLARY GRAPH API v4 — FETCHING KATTANGAL IMAGES
+  // 7. MAPILLARY IMAGERY FETCHING (VECTOR TILES + GRAPH FALLBACK)
   // =========================================================
-  async function queryMapillaryBbox(bboxCoords, token) {
-    const url =
-      "https://graph.mapillary.com/images?" +
-      new URLSearchParams({
-        bbox: bboxCoords.join(","),
-        fields: "id,computed_geometry,geometry,is_pano,compass_angle,captured_at,sequence",
-        limit: "500",
-        access_token: token,
-      }).toString();
 
-    const response = await fetch(url);
-    const payload = await response.json();
+  /**
+   * Primary Method: Reads Mapillary's official mly1_public zoom-14 vector tiles
+   * (identical data source to mapillary.com/app).
+   */
+  async function queryMapillaryVectorTiles(bboxCoords, token) {
+    const [minLon, minLat, maxLon, maxLat] = bboxCoords;
+    const tiles = getTilesForBbox(bboxCoords, CONFIG.TILE_ZOOM);
+    console.info(
+      `[KattangalGuessr] Fetching ${tiles.length} Mapillary z${CONFIG.TILE_ZOOM} vector tiles...`
+    );
 
-    if (!response.ok || payload.error) {
-      const errMsg =
-        payload?.error?.message ||
-        "Mapillary API rejected the request. Check your Client Access Token.";
-      throw new Error(errMsg);
+    const tileResults = await Promise.all(
+      tiles.map(async ({ x, y, z }) => {
+        const url = `https://tiles.mapillary.com/maps/vtp/mly1_public/2/${z}/${x}/${y}?access_token=${encodeURIComponent(
+          token
+        )}`;
+        const res = await fetch(url);
+
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(
+            "Mapillary rejected this access token (401/403). Make sure you copied the Client Token (starts with MLY|) from mapillary.com/dashboard/developers."
+          );
+        }
+        if (res.status === 204 || res.status === 404 || !res.ok) {
+          return [];
+        }
+
+        const buf = await res.arrayBuffer();
+        return decodeMapillaryImageTile(buf, x, y, z);
+      })
+    );
+
+    const seen = new Set();
+    const insideBbox = [];
+    const allTilePoints = [];
+
+    for (const list of tileResults) {
+      for (const item of list) {
+        if (seen.has(item.imageId)) continue;
+        seen.add(item.imageId);
+        allTilePoints.push(item);
+
+        if (
+          item.lng >= minLon &&
+          item.lng <= maxLon &&
+          item.lat >= minLat &&
+          item.lat <= maxLat
+        ) {
+          insideBbox.push(item);
+        }
+      }
+    }
+
+    console.info(
+      `[KattangalGuessr] Vector tiles decoded: ${allTilePoints.length} total captures (${insideBbox.length} strictly inside bbox).`
+    );
+
+    return insideBbox.length >= CONFIG.TOTAL_ROUNDS ? insideBbox : allTilePoints;
+  }
+
+  /**
+   * Secondary Fallback: Graph API v4 /images with unencoded commas & OAuth header.
+   */
+  async function queryMapillaryGraphApi(bboxCoords, token) {
+    const bboxStr = bboxCoords.join(",");
+    const url = `https://graph.mapillary.com/images?fields=id,geometry,computed_geometry,is_pano,compass_angle,captured_at,sequence&bbox=${bboxStr}&limit=500`;
+
+    console.info("[KattangalGuessr] Falling back to Mapillary Graph API:", url);
+    const res = await fetch(url, {
+      headers: { Authorization: `OAuth ${token}` },
+    });
+    const payload = await res.json();
+
+    if (!res.ok || payload.error) {
+      throw new Error(
+        payload?.error?.message || `Mapillary Graph API failed (HTTP ${res.status}).`
+      );
     }
 
     const raw = Array.isArray(payload.data) ? payload.data : [];
+    console.info(`[KattangalGuessr] Graph API returned ${raw.length} captures.`);
 
     return raw
       .map((img) => {
         const coords = img.computed_geometry?.coordinates || img.geometry?.coordinates;
         if (!coords || coords.length < 2) return null;
-
         const lng = coords[0];
         const lat = coords[1];
-
         return {
-          imageId: img.id,
+          imageId: String(img.id),
           lat,
           lng,
           isPano: Boolean(img.is_pano),
           compassAngle: img.compass_angle ?? null,
           capturedAt: img.captured_at ?? null,
-          sequence: img.sequence ?? null,
+          sequence: img.sequence ? String(img.sequence) : null,
           name: describeNearestLandmark(lat, lng),
         };
       })
       .filter(Boolean);
   }
 
-  /**
-   * Picks 5 unique, spatially well-separated Mapillary images without repetition.
-   */
+  async function queryZone(bboxCoords, token) {
+    try {
+      const vtImages = await queryMapillaryVectorTiles(bboxCoords, token);
+      if (vtImages.length > 0) return vtImages;
+    } catch (vtErr) {
+      console.warn("[KattangalGuessr] Vector tile query warning:", vtErr.message);
+      if (vtErr.message.includes("401/403")) throw vtErr;
+    }
+
+    return queryMapillaryGraphApi(bboxCoords, token);
+  }
+
   function selectDistinctRounds(pool, preferPano) {
     const ordered = preferPano
       ? [...shuffle(pool.filter((i) => i.isPano)), ...shuffle(pool.filter((i) => !i.isPano))]
@@ -375,7 +682,7 @@
     const usedIds = new Set();
     const usedSequences = new Set();
 
-    // Pass 1: Prefer distinct capture sequences & >= 100m spacing
+    // Pass 1: Different sequences & >= 100m apart
     for (const item of ordered) {
       if (chosen.length >= CONFIG.TOTAL_ROUNDS) break;
       if (item.sequence && usedSequences.has(item.sequence)) continue;
@@ -392,7 +699,7 @@
       if (item.sequence) usedSequences.add(item.sequence);
     }
 
-    // Pass 2: Relax sequence constraint, keep >= 100m spacing
+    // Pass 2: Same sequence allowed, keep >= 100m apart
     for (const item of ordered) {
       if (chosen.length >= CONFIG.TOTAL_ROUNDS) break;
       if (usedIds.has(item.imageId)) continue;
@@ -408,7 +715,7 @@
       usedIds.add(item.imageId);
     }
 
-    // Pass 3: Fallback — top up with any remaining unique images
+    // Pass 3: Top up with any remaining unique images
     for (const item of ordered) {
       if (chosen.length >= CONFIG.TOTAL_ROUNDS) break;
       if (usedIds.has(item.imageId)) continue;
@@ -424,6 +731,11 @@
     if (!token) {
       throw new Error("Please enter your free Mapillary Client Access Token first.");
     }
+    if (!token.startsWith("MLY|")) {
+      throw new Error(
+        'That does not look like a Mapillary Client Token — it should start with "MLY|". Copy the Client Token from mapillary.com/dashboard/developers.'
+      );
+    }
 
     state.accessToken = token;
     try {
@@ -434,27 +746,26 @@
 
     const selectedZone = dom.zoneSelect.value;
     const preferPano = dom.preferPanoToggle.checked;
-    const cacheKey = `${selectedZone}:${token.slice(0, 16)}`;
+    const cacheKey = `${selectedZone}:${token.slice(0, 18)}`;
 
     let pool = state.poolCache[cacheKey];
 
     if (!pool) {
       const zoneCfg = CONFIG.BBOXES[selectedZone];
-      setStartLoading(true, `Querying Mapillary imagery in ${zoneCfg.label}…`);
-      pool = await queryMapillaryBbox(zoneCfg.coords, token);
+      setStartLoading(true, `Reading Mapillary vector tiles for ${zoneCfg.label}…`);
+      pool = await queryZone(zoneCfg.coords, token);
 
-      // Auto-expand from Core Kattangal to Greater Kattangal if coverage is sparse
       if (pool.length < CONFIG.TOTAL_ROUNDS && selectedZone === "core") {
         setStartLoading(
           true,
-          `Only ${pool.length} captures in core Kattangal — expanding to Chathamangalam & Poolacode…`
+          `Found ${pool.length} captures in core Kattangal — expanding to Chathamangalam & Poolacode…`
         );
-        pool = await queryMapillaryBbox(CONFIG.BBOXES.greater.coords, token);
+        pool = await queryZone(CONFIG.BBOXES.greater.coords, token);
       }
 
       if (pool.length < CONFIG.TOTAL_ROUNDS) {
         throw new Error(
-          `Mapillary returned only ${pool.length} street-level captures in the Kattangal area. You can contribute 360° photos of Kattangal via the Mapillary mobile app to expand coverage!`
+          `Found only ${pool.length} Mapillary captures in Kattangal. Open DevTools (F12 → Console) to inspect the exact tile/API response.`
         );
       }
 
@@ -465,7 +776,7 @@
   }
 
   // =========================================================
-  // 7. MAPILLARYJS 4.1.2 VIEWER LIFECYCLE
+  // 8. MAPILLARYJS 4.1.2 VIEWER LIFECYCLE
   // =========================================================
   function destroyMapillaryViewer() {
     if (state.mapillaryViewer) {
@@ -498,9 +809,9 @@
       component: {
         cover: false,
         bearing: true,
-        direction: true, // Lets player step forward/back along the road
+        direction: true,
         zoom: true,
-        sequence: false, // Hides auto-play slider
+        sequence: false,
         attribution: true,
       },
     });
@@ -509,7 +820,6 @@
       dom.viewerLoading.classList.add("hidden");
     });
 
-    // Ensure WebGL canvas fills viewport cleanly
     setTimeout(() => {
       if (state.mapillaryViewer) state.mapillaryViewer.resize();
       dom.viewerLoading.classList.add("hidden");
@@ -517,7 +827,7 @@
   }
 
   // =========================================================
-  // 8. LEAFLET MAPS (GUESS, RESULT, SUMMARY)
+  // 9. LEAFLET MAPS (GUESS, RESULT, SUMMARY)
   // =========================================================
   function initGuessMap() {
     if (state.guessMap) {
@@ -675,7 +985,7 @@
   }
 
   // =========================================================
-  // 9. TIMER & CORE GAME FLOW
+  // 10. TIMER & CORE GAME FLOW
   // =========================================================
   function clearRoundTimer() {
     if (state.timerId !== null) {
@@ -869,7 +1179,7 @@
   }
 
   // =========================================================
-  // 10. EVENT LISTENERS
+  // 11. EVENT LISTENERS
   // =========================================================
   function toggleDesktopMapSize() {
     state.isMapExpanded = !state.isMapExpanded;
