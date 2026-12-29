@@ -122,22 +122,23 @@ body {
 }
 
 .icon-btn {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(15, 23, 42, 0.85);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.95rem;
+  font-size: 1rem;
+  font-weight: 600;
   cursor: pointer;
   transition: background-color var(--transition);
 }
 
 .icon-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(30, 41, 59, 0.96);
 }
 
 .text-input,
@@ -377,7 +378,7 @@ body {
 }
 
 /* =========================================================
-   SCREEN 2: GAMEPLAY SCREEN
+   SCREEN 2: GAMEPLAY SCREEN & VIEWERS
 ========================================================= */
 .game-screen {
   position: relative;
@@ -394,15 +395,66 @@ body {
   z-index: 1;
 }
 
-/* Keep MapillaryJS compass & zoom controls below the top HUD */
-.mapillary-bearing-indicator {
-  top: 76px !important;
-  right: 16px !important;
+/* Keep Pannellum built-in zoom/compass controls clear of the top HUD */
+.pnlm-controls-container {
+  top: 78px !important;
+  left: 16px !important;
 }
 
-.mapillary-zoom-container {
-  top: 76px !important;
-  left: 16px !important;
+/* Interactive Drag-Pan / Scroll-Zoom Viewer */
+.panzoom-viewer {
+  overflow: hidden;
+  background: #050811;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.panzoom-viewer:active {
+  cursor: grabbing;
+}
+
+.panzoom-image {
+  max-width: none;
+  max-height: none;
+  height: 100vh;
+  width: auto;
+  transform-origin: center center;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.panzoom-controls {
+  position: absolute;
+  top: 78px;
+  left: 16px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.viewer-hint {
+  position: absolute;
+  bottom: 18px;
+  left: 18px;
+  z-index: 12;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--bg-glass);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+
+.embed-viewer {
+  border: none;
+  background: #050811;
 }
 
 .pano-loading {
@@ -944,6 +996,10 @@ body {
 
   .hud-pill {
     padding: 5px 10px;
+  }
+
+  .viewer-hint {
+    display: none;
   }
 
   .desktop-only {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KattangalGuessr — Live Mapillary Street View Edition</title>
+  <title>KattangalGuessr — Live Mapillary + Pannellum Edition</title>
 
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -13,13 +13,13 @@
     rel="stylesheet"
   />
 
-  <!-- MapillaryJS 4.1.2 (Interactive WebGL Street-Level Viewer) -->
+  <!-- Pannellum 2.5.7 (GDSC Recommended 360° Panorama Viewer) -->
   <link
     rel="stylesheet"
-    href="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.css"
+    href="https://cdnjs.cloudflare.com/ajax/libs/pannellum/2.5.7/pannellum.css"
   />
 
-  <!-- Leaflet 1.9.4 (Interactive OpenStreetMap Map) -->
+  <!-- Leaflet 1.9.4 (GDSC Recommended OpenStreetMap Guess/Result Map) -->
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -45,7 +45,7 @@
 
       <p class="game-subtitle">
         Explore live street-level imagery around Kattangal and Chathamangalam via
-        Mapillary, drop your pin on OpenStreetMap, and score by exact metre distance.
+        Mapillary, pin your guess on OpenStreetMap, and score by exact metre distance.
       </p>
 
       <div class="rules-grid">
@@ -63,7 +63,6 @@
         </div>
       </div>
 
-      <!-- Mapillary Token Input (Never committed to Git; stored in localStorage only) -->
       <div class="config-panel">
         <div class="field-group">
           <label for="mapillary-token">Mapillary Client Access Token (Free)</label>
@@ -75,15 +74,14 @@
             autocomplete="off"
           />
           <small>
-            Free with no credit card: sign in at
+            Free with no credit card: get your Client Token at
             <a
               href="https://www.mapillary.com/dashboard/developers"
               target="_blank"
               rel="noopener"
             >
               mapillary.com/dashboard/developers
-            </a>
-            → <strong>Register Application</strong> → copy your <strong>Client Token</strong>.
+            </a>.
             Saved locally in your browser only.
           </small>
         </div>
@@ -134,11 +132,30 @@
   </main>
 
   <!-- =========================================================
-       SCREEN 2: GAMEPLAY SCREEN (MAPILLARY VIEWER + LEAFLET MAP)
+       SCREEN 2: GAMEPLAY SCREEN (MULTI-FALLBACK VIEWER + MAP)
   ========================================================== -->
   <section id="game-screen" class="screen game-screen hidden" aria-label="Game View">
-    <!-- Fullscreen MapillaryJS Container -->
-    <div id="mapillary-viewer" class="viewer-stage"></div>
+    <!-- Primary WebGL 360° Viewer (Pannellum) -->
+    <div id="pannellum-viewer" class="viewer-stage hidden"></div>
+
+    <!-- Zero-CORS Interactive Drag-Pan & Zoom Image Viewer -->
+    <div id="panzoom-viewer" class="viewer-stage panzoom-viewer hidden">
+      <img id="panzoom-image" class="panzoom-image" alt="Kattangal street capture" draggable="false" />
+      <div class="panzoom-controls">
+        <button id="zoom-in-btn" class="icon-btn" type="button" title="Zoom in">+</button>
+        <button id="zoom-out-btn" class="icon-btn" type="button" title="Zoom out">−</button>
+      </div>
+      <div class="viewer-hint">Drag to pan · Scroll or tap + / − to zoom</div>
+    </div>
+
+    <!-- Official Mapillary Photo Embed (360° Fallback / Optional Interactive Toggle) -->
+    <iframe
+      id="embed-viewer"
+      class="viewer-stage embed-viewer hidden"
+      title="Mapillary Street View"
+      frameborder="0"
+      allowfullscreen
+    ></iframe>
 
     <!-- Loading Overlay -->
     <div id="viewer-loading" class="pano-loading hidden">
@@ -150,7 +167,7 @@
     <header class="hud-bar">
       <div class="hud-left">
         <div class="hud-brand">Kattangal<span>Guessr</span></div>
-        <span id="hud-capture-tag" class="capture-tag">Mapillary</span>
+        <span id="hud-capture-tag" class="capture-tag">Street View</span>
       </div>
 
       <div class="hud-stats">
@@ -172,12 +189,20 @@
 
       <div class="hud-actions">
         <button
-          id="reset-spot-btn"
+          id="toggle-viewer-mode-btn"
           class="btn btn-glass btn-sm"
           type="button"
-          title="Return to round starting image"
+          title="Switch between Fast Image View and Mapillary Interactive Embed"
         >
-          Reset Spot
+          Interactive View
+        </button>
+        <button
+          id="reset-view-btn"
+          class="btn btn-glass btn-sm"
+          type="button"
+          title="Reset zoom and view position"
+        >
+          Reset View
         </button>
         <button
           id="quit-game-btn"
@@ -357,8 +382,8 @@
     </div>
   </section>
 
-  <!-- Libraries -->
-  <script src="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.js"></script>
+  <!-- Recommended Libraries: Pannellum 2.5.7 + Leaflet 1.9.4 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pannellum/2.5.7/pannellum.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Game Logic -->
