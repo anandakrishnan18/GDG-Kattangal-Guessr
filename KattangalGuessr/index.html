@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KattangalGuessr — Live Mapillary Street View Edition</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- MapillaryJS 4.1.2 (Interactive WebGL Street-Level Viewer) -->
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.css"
+  />
+
+  <!-- Leaflet 1.9.4 (Interactive OpenStreetMap Map) -->
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+  />
+
+  <!-- Custom Styles -->
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- =========================================================
+       SCREEN 1: START SCREEN & MAPILLARY SETUP
+  ========================================================== -->
+  <main id="start-screen" class="screen start-screen">
+    <div class="start-card">
+      <div class="brand-badge">
+        <span class="pulse-dot"></span>
+        Kattangal · NIT Calicut · Powered by Mapillary
+      </div>
+
+      <h1 class="game-title">
+        Kattangal<span>Guessr</span>
+      </h1>
+
+      <p class="game-subtitle">
+        Explore live street-level imagery around Kattangal and Chathamangalam via
+        Mapillary, drop your pin on OpenStreetMap, and score by exact metre distance.
+      </p>
+
+      <div class="rules-grid">
+        <div class="rule-item">
+          <span class="rule-num">5</span>
+          <span class="rule-label">Unique Rounds</span>
+        </div>
+        <div class="rule-item">
+          <span class="rule-num">5,000</span>
+          <span class="rule-label">Max Pts / Round</span>
+        </div>
+        <div class="rule-item">
+          <span class="rule-num">≤ 15m</span>
+          <span class="rule-label">Perfect Radius</span>
+        </div>
+      </div>
+
+      <!-- Mapillary Token Input (Never committed to Git; stored in localStorage only) -->
+      <div class="config-panel">
+        <div class="field-group">
+          <label for="mapillary-token">Mapillary Client Access Token (Free)</label>
+          <input
+            type="password"
+            id="mapillary-token"
+            class="text-input"
+            placeholder="MLY|4142433049200173|..."
+            autocomplete="off"
+          />
+          <small>
+            Free with no credit card: sign in at
+            <a
+              href="https://www.mapillary.com/dashboard/developers"
+              target="_blank"
+              rel="noopener"
+            >
+              mapillary.com/dashboard/developers
+            </a>
+            → <strong>Register Application</strong> → copy your <strong>Client Token</strong>.
+            Saved locally in your browser only.
+          </small>
+        </div>
+
+        <div class="field-group">
+          <label for="zone-select">Search Zone</label>
+          <select id="zone-select" class="select-input">
+            <option value="core" selected>
+              Core Kattangal &amp; NIT Calicut (auto-expands if sparse)
+            </option>
+            <option value="greater">
+              Greater Kattangal (incl. Chathamangalam &amp; Poolacode)
+            </option>
+          </select>
+        </div>
+
+        <label class="toggle-row" for="prefer-pano-toggle">
+          <div class="toggle-copy">
+            <strong>Prioritize 360° Panoramas</strong>
+            <span>Picks 360° captures first; fills remaining rounds with street shots</span>
+          </div>
+          <input type="checkbox" id="prefer-pano-toggle" class="toggle-input" checked />
+          <span class="toggle-switch" aria-hidden="true"></span>
+        </label>
+
+        <label class="toggle-row" for="timer-toggle">
+          <div class="toggle-copy">
+            <strong>Timed Mode (60s / round)</strong>
+            <span>Auto-submits your current pin when time runs out</span>
+          </div>
+          <input type="checkbox" id="timer-toggle" class="toggle-input" />
+          <span class="toggle-switch" aria-hidden="true"></span>
+        </label>
+      </div>
+
+      <div id="best-score-badge" class="best-score-badge hidden">
+        Personal Best: <strong id="best-score-value">0</strong> / 25,000
+      </div>
+
+      <div id="start-error" class="start-error hidden" role="alert"></div>
+
+      <button id="start-game-btn" class="btn btn-primary btn-lg btn-block" type="button">
+        Load Kattangal Imagery &amp; Play
+      </button>
+
+      <p id="start-status" class="start-status hidden"></p>
+    </div>
+  </main>
+
+  <!-- =========================================================
+       SCREEN 2: GAMEPLAY SCREEN (MAPILLARY VIEWER + LEAFLET MAP)
+  ========================================================== -->
+  <section id="game-screen" class="screen game-screen hidden" aria-label="Game View">
+    <!-- Fullscreen MapillaryJS Container -->
+    <div id="mapillary-viewer" class="viewer-stage"></div>
+
+    <!-- Loading Overlay -->
+    <div id="viewer-loading" class="pano-loading hidden">
+      <div class="spinner"></div>
+      <p id="viewer-loading-text">Loading street-level view…</p>
+    </div>
+
+    <!-- Top HUD Bar -->
+    <header class="hud-bar">
+      <div class="hud-left">
+        <div class="hud-brand">Kattangal<span>Guessr</span></div>
+        <span id="hud-capture-tag" class="capture-tag">Mapillary</span>
+      </div>
+
+      <div class="hud-stats">
+        <div class="hud-pill">
+          <span class="hud-label">Round</span>
+          <strong id="hud-round">1 / 5</strong>
+        </div>
+
+        <div class="hud-pill">
+          <span class="hud-label">Score</span>
+          <strong id="hud-score">0</strong>
+        </div>
+
+        <div id="hud-timer-wrap" class="hud-pill hud-timer hidden">
+          <span class="hud-label">Time</span>
+          <strong id="hud-timer">01:00</strong>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button
+          id="reset-spot-btn"
+          class="btn btn-glass btn-sm"
+          type="button"
+          title="Return to round starting image"
+        >
+          Reset Spot
+        </button>
+        <button
+          id="quit-game-btn"
+          class="btn btn-glass btn-sm"
+          type="button"
+          title="Return to start screen"
+        >
+          Menu
+        </button>
+      </div>
+    </header>
+
+    <!-- Mobile Floating Trigger to Open Map Drawer -->
+    <button
+      id="mobile-map-toggle-btn"
+      class="btn btn-primary mobile-map-toggle"
+      type="button"
+    >
+      <span>Open Guess Map</span>
+      <span id="mobile-pin-indicator" class="pin-dot hidden" aria-hidden="true"></span>
+    </button>
+
+    <!-- Floating Interactive Guess Map Container -->
+    <aside id="map-wrapper" class="map-wrapper" aria-label="Guess Map Panel">
+      <div class="map-toolbar">
+        <span id="guess-coords-hint" class="map-hint">
+          Click on the map to place your pin
+        </span>
+        <div class="map-toolbar-actions">
+          <button
+            id="map-recenter-btn"
+            class="icon-btn"
+            type="button"
+            title="Re-center on Kattangal"
+            aria-label="Re-center map on Kattangal"
+          >
+            ⌖
+          </button>
+          <button
+            id="map-expand-btn"
+            class="icon-btn desktop-only"
+            type="button"
+            title="Toggle large map (M)"
+            aria-label="Toggle map size"
+          >
+            ⤢
+          </button>
+          <button
+            id="map-close-mobile-btn"
+            class="icon-btn mobile-only"
+            type="button"
+            title="Close map"
+            aria-label="Close map"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <div id="guess-map" class="guess-map"></div>
+
+      <div class="map-footer">
+        <button
+          id="confirm-guess-btn"
+          class="btn btn-primary btn-block"
+          type="button"
+          disabled
+        >
+          Place a Pin to Guess
+        </button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- =========================================================
+       SCREEN 3: PER-ROUND RESULT SCREEN
+  ========================================================== -->
+  <section id="result-screen" class="screen result-screen hidden" aria-label="Round Result">
+    <div id="result-map" class="result-map"></div>
+
+    <div class="result-panel">
+      <div class="result-header">
+        <div>
+          <span id="result-round-label" class="eyebrow">Round 1 of 5</span>
+          <h2 id="result-location-name" class="result-title">Location Name</h2>
+          <p id="result-location-meta" class="result-area">Capture details</p>
+        </div>
+
+        <div class="result-points-box">
+          <span class="points-label">Points Earned</span>
+          <strong id="result-points" class="points-value">0</strong>
+          <span class="points-max">/ 5,000</span>
+        </div>
+      </div>
+
+      <div class="score-bar-track" aria-hidden="true">
+        <div id="result-score-bar" class="score-bar-fill"></div>
+      </div>
+
+      <div class="result-meta-row">
+        <p id="result-distance" class="result-distance">Distance: —</p>
+        <p id="result-feedback" class="result-feedback"></p>
+      </div>
+
+      <div class="map-legend">
+        <span class="legend-item">
+          <span class="legend-swatch swatch-guess"></span> Your Guess
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch swatch-actual"></span> Actual Mapillary Spot
+        </span>
+      </div>
+
+      <button id="next-round-btn" class="btn btn-primary btn-lg btn-block" type="button">
+        Next Round →
+      </button>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       SCREEN 4: FINAL GAME SUMMARY SCREEN
+  ========================================================== -->
+  <section id="summary-screen" class="screen summary-screen hidden" aria-label="Final Summary">
+    <div class="summary-layout">
+      <div class="summary-top">
+        <div class="summary-hero">
+          <span class="eyebrow">Game Complete</span>
+          <h2 class="summary-heading">Final Expedition Report</h2>
+          <div class="final-score-display">
+            <strong id="summary-total-score">0</strong>
+            <span>/ 25,000</span>
+          </div>
+          <div id="summary-rank-badge" class="rank-badge">Kattangal Explorer</div>
+
+          <div class="summary-kpis">
+            <div class="kpi-card">
+              <span class="kpi-label">Avg. Distance</span>
+              <strong id="summary-avg-distance">—</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Best Round</span>
+              <strong id="summary-best-round">—</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="summary-map-card">
+          <div id="summary-map" class="summary-map"></div>
+        </div>
+      </div>
+
+      <div class="breakdown-card">
+        <h3>Round-by-Round Breakdown</h3>
+        <div class="table-scroll">
+          <table class="breakdown-table">
+            <thead>
+              <tr>
+                <th>Round</th>
+                <th>Nearest Kattangal Area</th>
+                <th>Distance</th>
+                <th>Score</th>
+              </tr>
+            </thead>
+            <tbody id="summary-breakdown-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="summary-actions">
+        <button id="play-again-btn" class="btn btn-primary btn-lg" type="button">
+          Play Again
+        </button>
+        <button id="home-btn" class="btn btn-ghost btn-lg" type="button">
+          Back to Menu
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Libraries -->
+  <script src="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Game Logic -->
+  <script src="app.js"></script>
+</body>
+</html>
