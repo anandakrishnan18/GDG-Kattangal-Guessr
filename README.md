@@ -1,4 +1,4 @@
-<img width="1046" height="681" alt="image" src="https://github.com/user-attachments/assets/a72491ab-4241-456a-8138-30fbd8fdb9cd" /># KattangalGuessr
+# KattangalGuessr
 
 A web-based GeoGuessr-inspired location guessing game set in Kattangal, NIT Calicut, and Chathamangalam (Calicut, Kerala). Built for the GDSC Web Development Induction Task (Problem 1).
 
