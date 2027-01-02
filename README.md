@@ -5,6 +5,7 @@ A web-based GeoGuessr-inspired location guessing game set in Kattangal, NIT Cali
 Players are dropped into 5 randomly selected, real street-level locations around Kattangal, inspect their surroundings, place a pin on an interactive guess map, and earn up to 5,000 points per round based on their accuracy.
 
 ## Features
+
 * **Interactive Street-Level Viewer:** Displays real Kattangal street-level imagery with drag-to-pan, zoom, and view-reset controls via **Pannellum 2.5.7** (with automatic fallback to a zero-CORS pan/zoom stage and Mapillary's official photo-only embed viewer).
 * **Interactive Guess Map:** Powered by **Leaflet 1.9.4** and **OpenStreetMap** tiles, supporting click-to-place and drag-to-adjust markers, an expandable desktop mini-map (`M` shortcut), and a slide-up drawer on mobile.
 * **Haversine Distance Calculation:** Computes exact great-circle distance in metres between the guessed pin and the actual capture coordinates.
@@ -13,15 +14,18 @@ Players are dropped into 5 randomly selected, real street-level locations around
 * **Per-Round Result Screen:** Displays both the guessed and actual pins, a connecting polyline, exact distance, points earned, and an animated score bar.
 * **Final Summary Screen:** Shows total score out of 25,000, Explorer Rank, average distance, best round, a combined 5-round overview map, a round-by-round breakdown table, and a **Play Again** option.
 * **Responsive Design:** Fully playable on desktop and mobile screens.
+
 ### Bonus Extensions Implemented
 
-* **Mapillary Integration:** Dynamically discovers and loads live crowdsourced street-level imagery across Kattangal, NIT Calicut, Chathamangalam, Malayamma, and Poolacode without paid APIs. 
+* **Mapillary Integration:** Dynamically discovers and loads live crowdsourced street-level imagery across Kattangal, NIT Calicut, Chathamangalam, Malayamma, and Poolacode without paid APIs.
 * **Timed Mode:** Optional 60-second countdown timer per round that auto-submits the current pin when time expires.
 * **Personal Best Persistence:** Saves the player's highest score locally via `localStorage`.
 * **Live Website:** I have deployed the final game as a website
 
 ---
+
 ## How to get the API Key
+
 1. Go to https://www.mapillary.com/dashboard/developers and sign up.
 2. Click on the developer section in the sidebar, and then click the Register Application button.
 3. Fill in the fields with any random info, in the fields asking for company website, just fill in any website URL(like "https://google.com"). The info you enter is totally irrelevant.
@@ -30,20 +34,22 @@ Players are dropped into 5 randomly selected, real street-level locations around
 
 <img width="620" height="917" alt="image" src="https://github.com/user-attachments/assets/ce800f9a-8b9d-4d42-8a33-62c3e4814d37" />
 
-
-
 ## How to Play
+
 ### Localhost
+
 1. Clone the repository
 2. Navigate to the docs directory and setup a live server with index.html as the root page(You can either use the VS Code extension or launch a python server)
 3. Go to the port where the live server is launched.
 4. Enter the API Key and play.
 
 ### Website
+
 1. Go to https://anandakrishnan18.github.io/GDG-Kattangal-Guessr/
 2. Enter the API Key (Client Access Token) and hit Play
 
 **IMPORTANT: If the images are not loading, try switching from public wifi to Mobile data/Hotspot.**
+
 ---
 
 ## Tech Stack & Libraries
@@ -56,13 +62,14 @@ Players are dropped into 5 randomly selected, real street-level locations around
 | **Imagery Source** | Mapillary Vector Tiles (`mly1_public`) & Graph API v4 | Free, live street-level imagery discovery and metadata across Kattangal |
 | **Image Viewer** | Pannellum `2.5.7` (via cdnjs) | WebGL-accelerated panoramic and bounded static image viewer |
 | **Interactive Map** | Leaflet `1.9.4` (via jsDelivr) + OpenStreetMap | Free, keyless interactive mapping, markers, polylines, and bounds fitting |
+
 ---
 
 ## Key Algorithms & Technical Implementation
 
 ### 1. Random 5-Round Selection (Fisher–Yates Shuffle)
 
-To guarantee 5 unique locations per game without repetition, `KATTANGAL_LOCATIONS` (19 verified coordinates across Kattangal, NITC, and Chathamangalam) is copied and shuffled using the unbiased **Fisher–Yates shuffle** in $`O(n)`$ time. Each shuffled locality is matched to a live Mapillary street capture within 450 m, while enforcing at least **100 m** of separation between rounds so no two rounds occur on the same street corner.
+To guarantee 5 unique locations per game without repetition, `KATTANGAL_LOCATIONS` (19 verified coordinates across Kattangal, NITC, and Chathamangalam) is copied and shuffled using the unbiased **Fisher–Yates shuffle** in $`O(n)`$ time. Each shuffled locality is matched to a live Mapillary street capture within 450 m, while enforcing at least **100 m** of separation between rounds so no two rounds occur on the same street corner. This was chosen over prebuilt libraries to ensure true randomness in selection.
 
 ### 2. Distance Calculation (Haversine Formula)
 
@@ -73,7 +80,7 @@ a = \sin^2\left(\frac{\Delta\phi}{2}\right) + \cos(\phi_1)\cos(\phi_2)\sin^2\lef
 ```
 
 ```math
-d = 2R \cdot \operatorname{atan2}\left(\sqrt{a}, \sqrt{1 - a}\right)
+d = 2R \cdot \mathrm{atan2}\left(\sqrt{a}, \sqrt{1 - a}\right)
 ```
 
 ### 3. Metre-Calibrated Scoring Formula
@@ -83,7 +90,7 @@ Standard GeoGuessr decay curves span thousands of kilometres and would award nea
 ```math
 \text{Score}(d) = \begin{cases}
 5000 & \text{if } d \le 15\text{ m} \\
-\operatorname{round}\left(5000 \cdot e^{-\frac{d - 15}{450}}\right) & \text{if } 15\text{ m} < d < 3500\text{ m} \\
+\mathrm{round}\left(5000 \cdot e^{-\frac{d - 15}{450}}\right) & \text{if } 15\text{ m} < d < 3500\text{ m} \\
 0 & \text{if } d \ge 3500\text{ m}
 \end{cases}
 ```
@@ -112,4 +119,3 @@ Instead of relying solely on Mapillary's `/images?bbox=` Graph search endpoint, 
 * **WebGL & Leaflet Lifecycle Hygiene:** Pannellum instances are explicitly destroyed between rounds to prevent WebGL context leaks, and `map.invalidateSize()` is called after every screen or drawer transition so Leaflet tiles never render clipped.
 
 ---
-
